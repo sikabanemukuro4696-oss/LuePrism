@@ -5,7 +5,9 @@
 `LuePrism` は、**コンシューマ GPU（8GB VRAM）1枚での推論・微調整・長文外部検索**を目標に個人開発している、階層型線形時間言語モデル **`Fractal Seiritsu`（フラクタル星律 / `SeiritsuFractalLM`）** および周辺ランタイムの実験リポジトリです。
 
 > **本リポジトリの立ち位置（重要）**:
-> 本プロジェクトは個人予算でスクラッチ学習（最大 `5.0B` トークン）を行った**アーキテクチャおよびランタイムのプロトタイプ**です。数兆〜数十兆トークンで事前学習された既存の公開モデル（Qwen / Gemma / Nanbeige 等）と汎用言語性能・数学・コード生成力で競う段階にはありません。実測できた範囲と未解決の限界を以下にそのまま記載します。
+> - 本プロジェクトは個人予算でスクラッチ学習（最大 `5.0B` トークン）を行った**アーキテクチャおよびランタイムの実験プロトタイプ**です。数兆〜数十兆トークンで事前学習された公開モデル（Qwen / Gemma / Nanbeige 等）と汎用言語性能・数学・コード生成力で競う段階にはありません（例: WikiText-2 PPL 92.45、JMMLU 29.5%）。
+> - **学習済み重み（`Hoshiakari-1B / 4B / Distill-v1`）は現時点で未公開**です。本リポジトリにはアーキテクチャ定義・学習／蒸留／評価スクリプト・検証用小規模データのみを収録しています（`--hash-fallback` による NVMe 外部知識バンクや小型プロキシの単体検証は重みなしで実行可能です）。
+> - 非商用ライセンス（ソース公開 / Source-Available）であり、OSI 定義のオープンソース（OSS）ではありません。
 
 ---
 
@@ -68,48 +70,42 @@ WikiText-2＋日本語の 1,143 トークン隠れ状態から構築した共分
 ## 3. 既知の限界（Known Limitations）
 
 1. **学習トークン数とデータ品質の不足**: `5.0B` トークンの事前学習では汎用知識・算術・コーディング能力が不足しており（GSM8K EM `0%`）、自由生成時に Web コーパス由来のノイズや合成カリキュラムタグが混入します。事前学習データの徹底的なフィルタリングと、数千〜数万件規模のクリーンな SFT/蒸留が必要です。
-2. **4B における上位フラクタル階層（D4〜D6）の未収束**: 4B の学習後半をスループット優先で `max_fractal_levels = 3` に固定したため、段別アブレーションでは `D2 (4.499) → D3 (4.452)` は改善する一方、`D6 (4.518)` は悪化します。現行 4B の有効推論深さは `D=3` です。
+2. **4B における上位フラクタル階層（D4〜D6）の未学習と単調性修正**: 4B の学習後半をスループット優先で `max_fractal_levels = 3` に固定したため、修正前の素のチェックポイントでは未学習の `D4〜D6` ゲートとブロードキャスト希釈により `D6 (4.518)` で悪化していました。現行コード（`lueprism/models/seiritsu_fractal_lm.py`）では **Zero-Init 上位ゲート（`down_gate[3:] = 0`）＋固定ブロードキャスト係数** に修正し、`D2 (4.485) → D3 (4.452) → D6 (4.452, diff +0.000000)` の厳密単調性を確認済みです（ただし `D4〜D6` 自体の表現力獲得には上位学習が必要であり、現行 4B の実質有効深さは `D=3` です）。
 3. **素の逐次デコード速度**: 現行の `SeiritsuFractalLM` 評価スクリプトは状態キャッシュなしのフル再計算ループのため `5〜6 tok/s` 程度です。ステートフルな DeltaNet 状態保持および CUDA Graph 化が今後の実装課題です。
 4. **外部知識バンク・実験モジュール群のプロトタイプ段階**: NVMe 外部知識バンク（`scripts/build_nvme_knowledge_bank.py` / `data/public_knowledge_pack_v1.jsonl`）は動作検証用のプロトタイプであり、大規模運用時の自動重複排除・矛盾解決・学習済み `dsa_probe_head` との完全統合は今後の課題です。また、`tests/study_*` や `lueprism/models/chimera_allstar.py`、`universal_sensory_hub.py` に含まれる各種最適化・マルチモーダル・物理制御の実験コードも予備検証段階です。
 
 ---
 
-## 4. 主なモジュール構成
+## 4. 主なモジュール構成（本筋と実験サンドボックスの区別）
 
-- **コアモデル**:
-  - `lueprism/models/seiritsu_fractal_lm.py` — `SeiritsuFractalLM`（3:1 DeltaNet + Bounded-Window 階層モデル）
-  - `lueprism/models/soroban_head.py` — 階層語彙ヘッド実験実装
-  - `lueprism/models/chimera_allstar.py` / `universal_sensory_hub.py` — 次期実験モジュール（予備検証段階）
-- **最適化・学習・蒸留**:
+- **本筋（現行 4B 実測で使用しているコア実装）**:
+  - `lueprism/models/seiritsu_fractal_lm.py` — `SeiritsuFractalLM`（3:1 DeltaNet + Bounded-Window 階層モデル本体）
   - `lueprism/optim/classical_mechanics.py` — 省メモリ最適化器（実験実装）
-  - `scripts/train_fractal_seiritsu_cloud.py` — クラウド学習スクリプト
+  - `scripts/train_fractal_seiritsu_cloud.py` — クラウド事前学習スクリプト
+  - `scripts/h100_nanbeige_vector_distill_4b.py` — `Nanbeige4.3-3B-FP8` からの 2段階概念ベクトル蒸留
   - `scripts/sft_hoshiakari_4b_8gb.py` — 8GB GPU 向け FP8 凍結＋LoRA＋L1 軽量 SFT
-  - `scripts/extract_nanbeige43_teacher.py` & `scripts/distill_nanbeige43_to_4b.py` & `scripts/h100_nanbeige_vector_distill_4b.py` — `Nanbeige4.3-3B-FP8` からの 2段階ベクトル＋回答蒸留
-- **外部知識バンク（プロトタイプ）・評価・検証**:
-  - `scripts/build_nvme_knowledge_bank.py` — 任意フォルダの NVMe `memmap` 外部知識バンク化・検索 CLI（プロトタイプ）
-  - `scripts/eval_external_knowledge_4b.py` — `Distill-v1` + NVMe 外部知識バンク・棄権ゲート検証
   - `scripts/bench_hoshiakari_4b_practical.py` & `scripts/eval_distilled_4b_v1.py` — 8GB GPU 向け 4B 実測ベンチマーク一式
-  - `scripts/eval_lueprism_flagship_suite.py` — 統一評価ハーネス
-  - `tests/verify_nullspace_kaczmarz_4b.py` — 共分散 Null-Space 射影編集の 4B 検証
-- **レガシー / PHOTON 変換ランタイム**:
-  - `lueprism/backends/`, `lueprism/converter/`, `lueprism/kernels/`, `lueprism/upcycle/`
+  - `scripts/build_nvme_knowledge_bank.py` & `scripts/eval_external_knowledge_4b.py` — NVMe 外部知識バンク構築・棄権ゲート検証（プロトタイプ）
+  - `tests/verify_nullspace_kaczmarz_4b.py` & `tests/verify_improvements_1_2_4.py` — 共分散 Null-Space 射影編集・単調性検証
+- **実験サンドボックス / レガシー（現行 4B 本筋では未使用・予備検証用）**:
+  - `lueprism/models/soroban_head.py`, `chimera_allstar.py`, `universal_sensory_hub.py` — 次期構想・予備実験モジュール
+  - `lueprism/backends/`, `lueprism/converter/`, `lueprism/kernels/`, `lueprism/upcycle/` — 初期 PHOTON 変換・実験ランタイム群
 
 ---
 
 ## 5. クイックスタート
 
 ```bash
-pip install -e ".[hf]"
+pip install -r requirements.txt
+pip install -e .
 
-# 4B 実測ベンチマーク（モデル配置済みの場合）
-python scripts/bench_hoshiakari_4b_practical.py
-
-# 8GB GPU での 4B 軽量 SFT（ベース重みは変更せず差分アダプタのみ保存）
-python scripts/sft_hoshiakari_4b_8gb.py
-
-# NVMe 外部知識バンク（プロトタイプ）の構築・検索（CPU のみで即動作する --hash-fallback モード付き）
+# 1) 重み不要ですぐ動かせる NVMe 外部知識バンク（プロトタイプ）の構築・検索
 python scripts/build_nvme_knowledge_bank.py build --input data/public_knowledge_pack_v1.jsonl --out-dir banks/demo --hash-fallback
 python scripts/build_nvme_knowledge_bank.py query --bank-dir banks/demo --hash-fallback --text "SakuraNet 識別コード" --top-k 3
+
+# 2) 4B 実測ベンチマーク / 8GB SFT（独自に学習したチェックポイントを models/ に配置した場合）
+python scripts/bench_hoshiakari_4b_practical.py
+python scripts/sft_hoshiakari_4b_8gb.py
 ```
 
 ---

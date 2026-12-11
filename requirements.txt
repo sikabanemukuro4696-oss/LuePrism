@@ -1,0 +1,9 @@
+# Core runtime & verification dependencies for LuePrism (v0.5.0)
+torch>=2.5.0
+numpy>=1.26.0
+safetensors>=0.4.5
+tokenizers>=0.20.0
+transformers>=4.48.0,<5.0.0
+huggingface-hub>=0.26.0
+datasets>=3.0.0
+tqdm>=4.66.0
