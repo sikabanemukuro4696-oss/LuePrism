@@ -1,0 +1,46 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+.pytest_cache/
+
+# Model weights, snapshots & large artifacts (keep repo clean & lightweight)
+/models/
+/external_refs/
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.gguf
+*.photon
+*.lueprism_mem
+*.log
+
+# Local secrets, patent drafts, caches & IDE
+docs/patent_filing_*/
+docs/PATENT_SPEC_DRAFT_JP.md
+scripts/build_patent_filing_package.py
+data/real_arxiv_2m/
+data/public_benchmarks_cache/
+data/oss_repos_100/
+data/self_evolve_queue.jsonl
+data/fractal_seiritsu_curriculum_v1.jsonl
+data/jp_photon_teacher_v1.jsonl
+data/photon_native_train_v5.jsonl
+data/tsukiakari_photon_cot_sft_v1.jsonl
+data/tsukiakari_rlvr_verifiable_v1.jsonl
+cartridges/
+banks/
+.env
+.env.*
+*.pem
+*.key
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

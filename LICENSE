@@ -1,0 +1,43 @@
+LuePrism Strictly Non-Commercial Dual License 1.0
+(Code: Non-Commercial Only | Model Weights: CC BY-NC 4.0 Equivalent | No Patent License)
+Copyright (c) 2026 LuePrism Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software, associated documentation files, and released model weights
+(collectively, the "Materials"), to use, copy, modify, merge, publish, and
+distribute the Materials strictly for NON-COMMERCIAL purposes (including
+personal use, academic research, education, and non-commercial evaluation),
+subject to the following conditions:
+
+1. Strict Prohibition of Commercial Use:
+   Commercial use of the Materials—or of any derivative works, modified versions,
+   converted/trained adapters, distilled models, model weights, or hosted services
+   built upon or incorporating the Materials—is STRICTLY PROHIBITED without a
+   separate written commercial license agreement from the copyright holders.
+   Prohibited commercial uses include, without limitation, commercial SaaS,
+   paid APIs, ad-supported services, revenue-generating products, and internal
+   commercial business or enterprise production use.
+
+2. No Patent License Granted (Patent Pending):
+   Nothing in this license grants, by implication, estoppel, or otherwise, any
+   license or right under any patent, patent application (including Japanese
+   patent applications filed on or after December 10, 2026), or other industrial
+   property rights held by the authors or copyright holders. Commercial or
+   patent-covered practice requires a separate written license.
+
+3. Commercial & Patent Licensing:
+   For commercial licensing, enterprise deployment, or patent licensing inquiries,
+   please contact the repository maintainer via GitHub Issues or private contact.
+
+4. Attribution & Notice:
+   The above copyright notice and this permission notice shall be included in
+   all copies or substantial portions of the Materials.
+
+5. Disclaimer of Warranty:
+   THE MATERIALS ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+   THE MATERIALS.
