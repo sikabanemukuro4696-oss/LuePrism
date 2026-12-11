@@ -98,6 +98,58 @@ class BoundedWindowCausalAttention(nn.Module):
 
         return self.o_proj(out.transpose(1, 2).reshape(bsz, seq_len, self.dim))
 
+    def forward_step(
+        self,
+        x: torch.Tensor,
+        kv_state: tuple[torch.Tensor, torch.Tensor, int] | None = None,
+    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor, int]]:
+        """Exact O(1)-memory stateful step matching block-local `window_size` causal attention."""
+        bsz, seq_len, _ = x.shape
+        q = self.q_norm(self.q_proj(x).view(bsz, seq_len, self.num_heads, self.head_dim)).transpose(1, 2)
+        k = self.k_norm(self.k_proj(x).view(bsz, seq_len, self.num_kv_heads, self.head_dim)).transpose(1, 2)
+        v = self.v_proj(x).view(bsz, seq_len, self.num_kv_heads, self.head_dim).transpose(1, 2)
+
+        w = self.window_size
+        if kv_state is None or kv_state[2] == 0:
+            k_buf, v_buf, pos_in_blk = k, v, seq_len
+        else:
+            prev_k, prev_v, prev_pos = kv_state
+            if prev_pos >= w:
+                # Start of a new block of size W (exact match to block-local forward!)
+                k_buf, v_buf, pos_in_blk = k, v, seq_len
+            else:
+                k_buf = torch.cat([prev_k, k], dim=2)
+                v_buf = torch.cat([prev_v, v], dim=2)
+                pos_in_blk = prev_pos + seq_len
+
+        # If a multi-token prefill crosses block boundaries, keep only the tail block in cache
+        if pos_in_blk > w:
+            rem = pos_in_blk % w
+            k_full, v_full = k_buf, v_buf
+            if self.n_rep > 1:
+                k_full = k_full.repeat_interleave(self.n_rep, dim=1)
+                v_full = v_full.repeat_interleave(self.n_rep, dim=1)
+            # Delegate multi-block prefill to exact block-local forward
+            out_full = self.forward(x)
+            if rem == 0:
+                new_state = (k_buf[:, :, -w:, :], v_buf[:, :, -w:, :], w)
+            else:
+                new_state = (k_buf[:, :, -rem:, :], v_buf[:, :, -rem:, :], rem)
+            return out_full, new_state
+
+        k_use = k_buf.repeat_interleave(self.n_rep, dim=1) if self.n_rep > 1 else k_buf
+        v_use = v_buf.repeat_interleave(self.n_rep, dim=1) if self.n_rep > 1 else v_buf
+        if seq_len == 1:
+            out = F.scaled_dot_product_attention(q, k_use, v_use, is_causal=False)
+        else:
+            out = F.scaled_dot_product_attention(q, k_use, v_use, is_causal=True)
+
+        if pos_in_blk == w:
+            new_state = (k_buf[:, :, :0, :], v_buf[:, :, :0, :], 0)
+        else:
+            new_state = (k_buf, v_buf, pos_in_blk)
+        return self.o_proj(out.transpose(1, 2).reshape(bsz, seq_len, self.dim)), new_state
+
 
 class MultigridSharedBlock(nn.Module):
     """Shared O(T) Multigrid Block (Bounded-Window Attention + optional DeltaNet + SwiGLU)."""

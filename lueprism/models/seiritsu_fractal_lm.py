@@ -91,6 +91,8 @@ class SeiritsuFractalConfig:
     dsa_probe_dim: int = 64
     enable_parallel_l1: bool = True
     use_salience_chunker: bool = False  # Gen-3: 0-init token salience weighting before L1->L2 (-0.1934 CE, 0 overhead!)
+    engram_buckets: int = 0             # Zero-Init 2/3/4-gram Engram Table (CPU-RAM offloadable at inference!)
+    engram_dim: int = 64
     use_ternary_qat: bool = False
     tie_word_embeddings: bool = True
 
@@ -148,12 +150,67 @@ FRACTAL_SEIRITSU_PRESETS: Dict[str, SeiritsuFractalConfig] = {
         core_heads=24,
         core_kv_heads=4,
     ),
+    # 15B Public Release Flagship (~14.07B params — Exact 2x HyperCloning from 4B-Distill-v1 + 2M Engram!
+    # Fits in ~7.14GB GPU INT4 (+268MB CPU-RAM Engram!) / 1x H100 94GB w/ 8-bit NorMuon!)
+    "fractal-seiritsu-15b": SeiritsuFractalConfig(
+        vocab_size=49152,
+        over_encoding_buckets=524288,
+        over_encoding_dim=128,
+        d_l1=1536,
+        d_core=6144,
+        n_l1_enc=2,
+        n_l1_dec=2,
+        n_core_layers=28,
+        l1_heads=16,
+        l1_kv_heads=4,
+        core_heads=48,
+        core_kv_heads=8,
+        enable_parallel_l1=False,
+        use_salience_chunker=True,
+        engram_buckets=2097152,
+        engram_dim=64,
+    ),
 }
 
 
 # ==============================================================================
 # 2. Core O(T) Fractal Hybrid Block (3:1 Chunkwise DeltaNet + Bounded-Window NoPE)
 # ==============================================================================
+
+
+class EngramNgramTable(nn.Module):
+    """Zero-Init Causal 2/3/4-gram Engram Memory Table (O(1) lookup, CPU-RAM offloadable).
+
+    Absorbs factual/lexical/n-gram memorization at ~0% FLOPs so the Fractal Core stays 100%
+    dedicated to reasoning. Output projection is strictly zero-initialized for 0.000000
+    function-preserving attachment onto pretrained checkpoints (e.g. 4B -> 15B Snowball).
+    """
+
+    def __init__(self, buckets: int, engram_dim: int, d_out: int) -> None:
+        super().__init__()
+        self.buckets = int(buckets)
+        self.engram_dim = int(engram_dim)
+        self.table = nn.Embedding(self.buckets, self.engram_dim)
+        self.proj = nn.Linear(self.engram_dim, d_out, bias=False)
+        nn.init.normal_(self.table.weight, mean=0.0, std=0.02)
+        nn.init.zeros_(self.proj.weight)
+
+    def forward(self, input_ids: torch.Tensor) -> torch.Tensor:
+        out_dev = self.proj.weight.device
+        out_dtype = self.proj.weight.dtype
+        tbl_dev = self.table.weight.device
+        ids = input_ids.to(tbl_dev, non_blocking=True) if input_ids.device != tbl_dev else input_ids
+        p1 = F.pad(ids[:, :-1], (1, 0), value=0)
+        p2 = F.pad(ids[:, :-2], (2, 0), value=0)
+        p3 = F.pad(ids[:, :-3], (3, 0), value=0)
+        b = self.buckets
+        i2 = torch.remainder(p1 * 1000003 + ids, b)
+        i3 = torch.remainder(p2 * 1000033 + p1 * 1000003 + ids, b)
+        i4 = torch.remainder(p3 * 1000037 + p2 * 1000033 + p1 * 1000003 + ids, b)
+        e = (self.table(i2) + self.table(i3) + self.table(i4)) * (1.0 / 3.0)
+        if e.device != out_dev or e.dtype != out_dtype:
+            e = e.to(device=out_dev, dtype=out_dtype, non_blocking=True)
+        return self.proj(e)
 
 
 class FractalCoreBlock(nn.Module):
@@ -189,6 +246,16 @@ class FractalCoreBlock(nn.Module):
         x = x + mixed
         return x + self.mlp(self.norm2(x))
 
+    def forward_step(self, x: torch.Tensor, state=None):
+        """Stateful O(1)-memory step for DeltaNet S-matrix or Bounded-Window KV ring."""
+        h = self.norm1(x)
+        if self.is_window_attn:
+            mixed, new_state = self.mixer.forward_step(h, kv_state=state)
+        else:
+            mixed, new_state = self.mixer(h, state=state)
+        x = x + mixed
+        return x + self.mlp(self.norm2(x)), new_state
+
 
 # ==============================================================================
 # 3. Full Production SeiritsuFractalLM
@@ -208,6 +275,11 @@ class SeiritsuFractalLM(nn.Module):
         self.over_encoder = (
             OverEncodingNgramInput(c.over_encoding_buckets, c.over_encoding_dim, c.d_l1)
             if c.over_encoding_buckets > 0
+            else None
+        )
+        self.engram_table = (
+            EngramNgramTable(c.engram_buckets, c.engram_dim, c.d_l1)
+            if c.engram_buckets > 0
             else None
         )
         self.l1_chunk_pos = nn.Parameter(torch.zeros(1, 1, c.chunk_size + 1, c.d_l1))
@@ -327,6 +399,10 @@ class SeiritsuFractalLM(nn.Module):
             for ci in range(c.chunk_size):
                 self.fractal_chunker.proj.weight[:, ci * c.d_core : (ci + 1) * c.d_core].copy_(eye)
 
+        # Keep Engram output projection strictly zero-initialized for function-preserving attachment
+        if self.engram_table is not None:
+            nn.init.zeros_(self.engram_table.proj.weight)
+
         # Stable GatedDeltaNet alpha/beta biases
         for m in self.modules():
             if isinstance(m, GatedDeltaNetLayer):
@@ -334,10 +410,16 @@ class SeiritsuFractalLM(nn.Module):
                     m.alpha_proj.bias.fill_(2.5)
                     m.beta_proj.bias.fill_(-1.0)
 
+    def offload_engram_to_cpu(self) -> None:
+        """Moves the large Engram N-gram lookup table to CPU RAM (+0.00 GB GPU VRAM at inference!)."""
+        if self.engram_table is not None:
+            self.engram_table.table = self.engram_table.table.to("cpu")
+
     def parameter_summary(self) -> Dict[str, float]:
         total = sum(p.numel() for p in self.parameters())
         embed = self.embed_tokens.weight.numel()
         oe = sum(p.numel() for p in self.over_encoder.parameters()) if self.over_encoder is not None else 0
+        eg = sum(p.numel() for p in self.engram_table.parameters()) if self.engram_table is not None else 0
         core = sum(p.numel() for p in self.core_blocks.parameters()) + sum(p.numel() for p in self.fractal_chunker.parameters())
         l1 = sum(p.numel() for p in self.l1_encoder.parameters()) + sum(p.numel() for p in self.l1_decoder.parameters())
         # Amortized active params/tok: L1 (1x) + Fractal Core (1/4 + 1/16 + ... = 1/3x!)
@@ -346,12 +428,14 @@ class SeiritsuFractalLM(nn.Module):
             "total_params": total,
             "embed_params": embed,
             "over_encoding_params": oe,
+            "engram_params": eg,
             "l1_params": l1,
             "fractal_core_params": core,
             "effective_active_per_tok": eff_active,
             "bf16_mb": total * 2.0 / 1024**2,
             "fp8_mb": total * 1.05 / 1024**2,
             "int4_mb": total * 0.55 / 1024**2,
+            "gpu_int4_mb_cpu_engram": (total - eg) * 0.55 / 1024**2,
             "ternary_158bit_mb": total * 0.22 / 1024**2,
             "max_receptive_field_tokens": self.config.window_size * (self.config.chunk_size ** (self.config.max_fractal_levels - 1)),
         }
@@ -406,10 +490,12 @@ class SeiritsuFractalLM(nn.Module):
         t_pad = ids.shape[1]
         m2 = t_pad // c
 
-        # 1. Token Embed + ByteDance Over-Encoding N-gram Input
+        # 1. Token Embed + ByteDance Over-Encoding N-gram Input + Optional Zero-Init Engram Table
         x_emb = self.embed_tokens(ids)
         if self.over_encoder is not None:
             x_emb = x_emb + self.over_encoder(ids)
+        if self.engram_table is not None:
+            x_emb = x_emb + self.engram_table(ids)
 
         # 2. L1 Bottom-Up Chunk-Local Encoding
         h1_in = x_emb.view(bsz * m2, c, self.config.d_l1) + self.l1_chunk_pos[:, 0, 1 : 1 + c, :]
